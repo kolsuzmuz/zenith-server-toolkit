@@ -14,7 +14,7 @@ import net.kyori.adventure.text.logger.slf4j.ComponentLogger;
     description = "Server monitoring toolkit: scoreboard logging, session tracking & chat relay",
     url = "https://github.com/kolsuzmuz/zenith-server-toolkit",
     authors = {"ZenithToolkit"},
-    mcVersions = {BuildConstants.MC_VERSION}
+    mcVersions = {"26.4.0", BuildConstants.MC_VERSION}
 )
 public class ToolkitPlugin implements ZenithProxyPlugin {
     public static ToolkitConfig CONFIG;
