@@ -66,6 +66,7 @@ public class ChatStatsBot extends Module {
         private long topLastModifiedMs = -1L;
         private long topLastSize = -1L;
         private String cachedTopLabel = null;
+        private String cachedTopOffsetsKey = null;
         private String cachedTopResult = null;
 
         ScoreFileCache(Path path) {
@@ -92,18 +93,26 @@ public class ChatStatsBot extends Module {
         }
 
         synchronized String top(String label, String empty) {
+            return top(label, empty, Map.of());
+        }
+
+        synchronized String top(String label, String empty, Map<String, Integer> displayOffsets) {
+            String offsetsKey = formatOffsetsCacheKey(displayOffsets);
             try {
                 if (!Files.exists(path)) {
                     topLastModifiedMs = -1L;
                     topLastSize = -1L;
                     cachedTopLabel = null;
+                    cachedTopOffsetsKey = null;
                     cachedTopResult = null;
                     return empty;
                 }
                 long mod = Files.getLastModifiedTime(path).toMillis();
                 long size = Files.size(path);
                 if (mod == topLastModifiedMs && size == topLastSize
-                        && label.equals(cachedTopLabel) && cachedTopResult != null) {
+                        && label.equals(cachedTopLabel)
+                        && offsetsKey.equals(cachedTopOffsetsKey)
+                        && cachedTopResult != null) {
                     return cachedTopResult;
                 }
 
@@ -125,9 +134,10 @@ public class ChatStatsBot extends Module {
 
                 List<Map.Entry<String, Integer>> top3 = new ArrayList<>(4);
                 for (var e : parsed.entrySet()) {
-                    int val = e.getValue();
+                    int val = applyKillOffset(e.getKey(), e.getValue(), displayOffsets);
+                    if (val <= 0) continue;
                     if (top3.size() == 3 && val <= top3.get(2).getValue()) continue;
-                    top3.add(e);
+                    top3.add(Map.entry(e.getKey(), val));
                     top3.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
                     if (top3.size() > 3) top3.remove(3);
                 }
@@ -147,12 +157,60 @@ public class ChatStatsBot extends Module {
                 topLastModifiedMs = mod;
                 topLastSize = size;
                 cachedTopLabel = label;
+                cachedTopOffsetsKey = offsetsKey;
                 cachedTopResult = result;
                 return result;
             } catch (IOException e) {
                 return cachedTopResult != null ? cachedTopResult : empty;
             }
         }
+
+        private static String formatOffsetsCacheKey(Map<String, Integer> displayOffsets) {
+            if (displayOffsets == null || displayOffsets.isEmpty()) return "";
+            TreeMap<String, Integer> sorted = new TreeMap<>();
+            for (var e : displayOffsets.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    sorted.merge(e.getKey().toLowerCase(Locale.ROOT), e.getValue(), Math::max);
+                }
+            }
+            if (sorted.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (var e : sorted.entrySet()) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(e.getKey()).append('=').append(e.getValue());
+            }
+            return sb.toString();
+        }
+    }
+
+    static Map<String, Integer> activeKillOffsets(
+            List<ToolkitConfig.ChatStatsBotConfig.KillDisplayOffset> entries,
+            long nowEpochSec) {
+        if (entries == null || entries.isEmpty()) return Map.of();
+        Map<String, Integer> active = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (var entry : entries) {
+            if (entry == null || entry.player == null) continue;
+            String name = entry.player.trim();
+            if (name.isEmpty() || entry.offset <= 0) continue;
+            if (entry.untilEpochSeconds > 0L && nowEpochSec >= entry.untilEpochSeconds) continue;
+            active.merge(name, entry.offset, Math::max);
+        }
+        return active.isEmpty() ? Map.of() : active;
+    }
+
+    private static Map<String, Integer> activeKillOffsets(long nowEpochSec) {
+        if (ToolkitPlugin.CONFIG == null || ToolkitPlugin.CONFIG.chatStatsBot == null) {
+            return Map.of();
+        }
+        return activeKillOffsets(ToolkitPlugin.CONFIG.chatStatsBot.killDisplayOffsets, nowEpochSec);
+    }
+
+    static Integer applyKillOffset(String target, Integer rawKills, Map<String, Integer> offsets) {
+        if (rawKills == null) return null;
+        if (offsets == null || offsets.isEmpty() || target == null) return rawKills;
+        Integer off = offsets.get(target);
+        if (off == null || off <= 0) return rawKills;
+        return Math.max(0, rawKills - off);
     }
 
     enum DmReason {
@@ -394,12 +452,12 @@ public class ChatStatsBot extends Module {
                 return d == null ? "No death record found." : target + ": " + d + " deaths";
             }
             case "kills": {
-                Integer k = KILLS_CACHE.lookup(target);
+                Integer k = applyKillOffset(target, KILLS_CACHE.lookup(target), activeKillOffsets(now));
                 return k == null ? "No kill record found." : target + ": " + k + " kills";
             }
             case "info": case "inf": case "i": case "stats": {
                 Integer d = DEATHS_CACHE.lookup(target);
-                Integer k = KILLS_CACHE.lookup(target);
+                Integer k = applyKillOffset(target, KILLS_CACHE.lookup(target), activeKillOffsets(now));
                 String dp = d != null ? ", deaths " + d : "";
                 String kp = k != null ? ", kills " + k : "";
                 return withPlayer(target, p -> target + ": " + p.msgs + " messages, joined " + p.joins
@@ -420,9 +478,11 @@ public class ChatStatsBot extends Module {
     }
 
     private String top(String sub) {
-        if (sub.equals("kills")) return KILLS_CACHE.top("Top kills: ", "No kill data available.");
-        if (sub.equals("deaths")) return DEATHS_CACHE.top("Top deaths: ", "No death data available.");
         long now = System.currentTimeMillis() / 1000;
+        if (sub.equals("kills")) {
+            return KILLS_CACHE.top("Top kills: ", "No kill data available.", activeKillOffsets(now));
+        }
+        if (sub.equals("deaths")) return DEATHS_CACHE.top("Top deaths: ", "No death data available.");
         if (sub.equals("messages") || sub.equals("msg")) {
             List<Map.Entry<String, Long>> list = store.top(false, 3, now);
             if (list.isEmpty()) return "No message data available.";

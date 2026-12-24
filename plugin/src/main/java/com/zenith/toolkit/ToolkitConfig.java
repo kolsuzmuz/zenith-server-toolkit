@@ -38,6 +38,17 @@ public class ToolkitConfig {
         public int utcOffsetHours = 0;
         public AntiSpamDm antiSpamDm = new AntiSpamDm();
         public RateLimitDm rateLimitDm = new RateLimitDm();
+        public List<KillDisplayOffset> killDisplayOffsets = new ArrayList<>();
+
+        /**
+         * Optional per-player kill count display offset applied only to chat stat replies
+         * without modifying scoreboard_kills.log. Expires automatically at untilEpochSeconds (> 0).
+         */
+        public static class KillDisplayOffset {
+            public String player = "";
+            public int offset = 0;
+            public long untilEpochSeconds = 0L;
+        }
 
         /** Fallback configuration for sending replies via DM when server anti-spam blocks public chat. */
         public static class AntiSpamDm {
